@@ -1128,6 +1128,17 @@ export function renameController(oldId, newId) {
     if (a.screen === oldRef) a.screen = newRef;
     if (a.navigate_after_stop === oldRef) a.navigate_after_stop = newRef;
   }
+  /* the VOLUME OSD pointer (design-volume-osd) may name the renamed
+     controller from activities, pages, other controllers, or the
+     global default — canonical or bare id */
+  const reOsd = (o) => {
+    if (o && (o.volume_osd === oldRef || o.volume_osd === oldId))
+      o.volume_osd = newRef;
+  };
+  for (const a of Object.values(d.activities || {})) reOsd(a);
+  for (const scr of Object.values(d.screens || {})) reOsd(scr);
+  for (const c of Object.values(d.controllers || {})) reOsd(c);
+  if (d.global) reOsd(d.global);
   if (d.screen_order) d.screen_order = d.screen_order.map((x) => (x === oldRef ? newRef : x));
   for (const scr of Object.values(d.screens || {}))
     if (scr.parent === oldRef) scr.parent = newRef;
@@ -1167,9 +1178,19 @@ export function deleteController(cid) {
     if (a.screen === ref) blockers.push(`activity '${aid}' navigates to it`);
     if (a.navigate_after_stop === ref)
       blockers.push(`activity '${aid}' navigates to it after stop`);
+    if (a.volume_osd === ref || a.volume_osd === cid)
+      blockers.push(`activity '${aid}' uses it as its volume OSD`);
   }
-  for (const [sid, scr] of Object.entries(d.screens || {}))
+  for (const [sid, scr] of Object.entries(d.screens || {})) {
     if (scr.parent === ref) blockers.push(`page '${sid}' has it as parent`);
+    if (scr.volume_osd === ref || scr.volume_osd === cid)
+      blockers.push(`page '${sid}' uses it as its volume OSD`);
+  }
+  for (const [oid, c] of Object.entries(d.controllers || {}))
+    if (oid !== cid && (c.volume_osd === ref || c.volume_osd === cid))
+      blockers.push(`controller '${oid}' uses it as its volume OSD`);
+  if (d.global && (d.global.volume_osd === ref || d.global.volume_osd === cid))
+    blockers.push("the workspace default uses it as its volume OSD");
   if (blockers.length) return blockers;
   delete d.controllers[cid];
   if (d.screen_order) d.screen_order = d.screen_order.filter((x) => x !== ref);
