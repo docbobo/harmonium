@@ -337,7 +337,13 @@ function navigate(screenId, isBack) {
     screenId = "controller:" + screenId;
   const sc = screenOf(screenId);           // config screen or detail:<entity>
   if (!sc) return;
-  if (S.screen && !isBack && screenId !== S.screen) S.stack.push(S.screen);
+  /* a TRANSIENT page is never a Back destination (design-volume-osd):
+     navigating away from the volume drawer drops its session in
+     osdOnNav above; pushing it here would resurrect the readout —
+     timerless — on a later Back. */
+  const fromOsd = !!(S.screen && (screenOf(S.screen) || {}).osd);
+  if (S.screen && !isBack && screenId !== S.screen && !fromOsd)
+    S.stack.push(S.screen);
   releaseCapture(); clearConfirm();
   S.screen = screenId;
   /* per-page focus ring (0.88): the page's word on top of profile and

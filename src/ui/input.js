@@ -461,13 +461,28 @@ function volKeyDispatch(button) {
        bindings — then renew the drawer. renderStates is suppressed
        for the swap's duration: repainting mid-swap would draw the
        opener over the drawer or trip the tile-sig re-render into
-       navigating there (review defect #4). */
+       navigating there (review defect #4). The drawer's own history
+       entry comes OFF the stack for the swap too: boundButtons'
+       takeover inheritance reads the stack top as the screen's
+       opener, and under the swap that must be the OPENER's opener —
+       with the drawer's entry in place a repeat press resolved
+       against different bindings than the first (review). */
+    const s = S.osd;
     const keepScreen = S.screen, keepFocus = S.focusId;
-    S.screen = S.osd.opener;
-    S.focusId = S.osd.snap.focusId;
+    const popped = S.stack[S.stack.length - 1] === s.opener
+      ? S.stack.pop() : undefined;
+    S.screen = s.opener;
+    S.focusId = s.snap.focusId;
     S._osdDispatch = true;
     volKeyResolve(button);
     S._osdDispatch = false;
+    /* a bound action may have NAVIGATED mid-resolve (a volume key
+       bound to {navigate: …}): osdOnNav dropped the session and
+       navigate() pushed the opener afresh, replacing the popped
+       entry — the navigation stands; never reach back to the dead
+       drawer (review: the restore stranded it, session-less). */
+    if (S.osd !== s || S.screen !== s.opener) return;
+    if (popped !== undefined) S.stack.push(popped);
     S.screen = keepScreen;
     S.focusId = keepFocus;
     renderStates();
@@ -482,12 +497,21 @@ function volKeyDispatch(button) {
    — runs as before, silently (design §Trigger). */
 function volBoundDispatch(b) {
   const svc = typeof b.service === "string" ? b.service : "";
-  const ent = resolveEntity(b.entity || b.target);
-  const rd = resolveEntity("$context.volume_level") || ent;
+  /* runAction's own precedence (target || entity) — the OSD names
+     the entity that ACTUALLY takes the command (review: the swapped
+     order could show one player while another was driven). */
+  const ent = resolveEntity(b.target || b.entity);
+  /* the activity's level entity only reports for the activity's
+     Volume role (the ARC split); a binding aimed at ANOTHER player
+     reads that player itself — else the dial and the optimistic
+     nudge land on a speaker the key never touched (review). */
+  const rd = (ent === resolveEntity("$context.volume") &&
+    resolveEntity("$context.volume_level")) || ent;
   const isVolSvc = svc === "media_player.volume_up" ||
     svc === "media_player.volume_down" ||
     svc === "media_player.volume_set" || svc === "media_player.volume_mute";
-  if (!b.confirm && isVolSvc && ent && ent.split(".")[0] === "media_player" &&
+  if (!b.confirm && isVolSvc && typeof ent === "string" &&
+      ent.split(".")[0] === "media_player" &&
       osdLevelOf(rd) != null) {
     /* the optimistic nudge moves to the KEY path (review defect #3):
        without it the dial waits for HA's echo and lags the press */
@@ -568,15 +592,22 @@ function volKeyResolve(button) {
     const fv = ft && (ft.type === "volume" ||
       (ft.type === "stepper" && ft.kind === "volume"))
       ? resolveEntity(ft.entity) : null;
+    const ctxVol = resolveEntity("$context.volume");
     const tgt = (fv && fv.split(".")[0] === "media_player" ? fv : null) ||
-      resolveEntity("$context.volume");
+      ctxVol;
     if (tgt) {
       /* the readout follows the ARC split like the volume widget's
          volMuted: the level entity reports, the command entity is
          driven (v0.83.7 doctrine) — the flip lands where the OSD
-         reads, so the drawer shows the requested state now */
-      const rd = resolveEntity("$context.volume_level") ||
-        (ft && fv === tgt && resolveEntity(ft.level_entity)) || tgt;
+         reads, so the drawer shows the requested state now. The
+         readout belongs to the entity being DRIVEN (review): the
+         focused tile's own level_entity when the tile won the
+         routing, the activity's $context.volume_level only when the
+         Volume role is the target — reading the activity's level
+         while muting a focused speaker computed the flip from the
+         wrong state and sent the OPPOSITE command. */
+      const rd = (ft && fv === tgt && resolveEntity(ft.level_entity)) ||
+        (tgt === ctxVol && resolveEntity("$context.volume_level")) || tgt;
       const cur = S.states.get(rd);
       const next = !(cur && cur.a && cur.a.is_volume_muted);
       if (cur && cur.a) cur.a.is_volume_muted = next;
