@@ -2197,6 +2197,43 @@ html.noring .tile.wgt-media.art .trail.tracc.focused {
      unmuting lands where you expect */
   .volrow .volpct .vmute { font-size: 24px; color: var(--accent); vertical-align: -3px; }
   .sldr.muted i, .meter.muted i { opacity: .3; }
+
+  /* VOLUME OSD (design-volume-osd) — the transient drawer's dial.
+     Fully tokenised: --vosd-size (the dial box), --vosd-w (stroke
+     width), --vosd-track / --vosd-dial (the two stroke colours),
+     --vosd-fs (the readout's size). Effect experiments (scrim, blur,
+     backdrop) scope to #app.scr-osd — never to the widget JS.
+     Chromium-61 floor: no conic-gradient, no `inset`, no CSS
+     transforms on SVG elements (the rotation is baked into the SVG). */
+  .tile.wgt-volume_osd .top { justify-content: center; }
+  .tile.wgt-volume_osd .sub { display: none; }
+  .tile.wgt-volume_osd .vosd {
+    position: relative;
+    width: var(--vosd-size, 64vw); max-width: 340px;
+    margin: 10px auto 4px;
+  }
+  .vosd-dial { display: block; width: 100%; }
+  .vosd-track {
+    fill: none; stroke: var(--vosd-track, var(--tile-hi, #232c38));
+    stroke-width: var(--vosd-w, 8);
+  }
+  .vosd-fill {
+    fill: none; stroke: var(--vosd-dial, var(--accent));
+    stroke-width: var(--vosd-w, 8); stroke-linecap: round;
+  }
+  .vosd-pct {
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: var(--vosd-fs, 44px); font-weight: 300;
+    font-variant-numeric: tabular-nums; color: var(--text);
+  }
+  .vosd-pct .vmute { font-size: 44px; color: var(--accent); }
+  /* muted: the ring keeps the level but drops to a whisper — the
+     volume widget's mute doctrine (v0.83.7) at dial scale */
+  .tile.wgt-volume_osd.muted .vosd-fill { opacity: .3; }
+  /* the drawer's own page treatment hook — opaque today, the seam
+     for backdrop/effect experiments (design-volume-osd §opaque) */
+  #app.scr-osd #grid { align-content: center; }
   /* ---- DEVICE-TILE DENSITIES (v3 canvas — ONE chassis: "a device
      tile is the numeric card". Fat (.dvi, h156) is the fat slider
      unmodified: title row, 44px track, one 46px action row —
@@ -8516,6 +8553,13 @@ function detailScreen(eid) {
     tiles,
     initial_focus: tiles.some(t => t.id === "ds") ? "ds" : tiles[0].id
   };
+  /* VOLUME IS VOLUME (design-volume-osd, review): on a page whose VOL
+     keys adjust something that is NOT volume (brightness, setpoint,
+     position, fan %, number), the volume OSD is a lie — opt it out
+     outright. media_player detail pages stay eligible: their VOL keys
+     really do volume (and report the VIEWED player, not the AVR). */
+  if (DETAIL_VOL_KIND[eid.split(".")[0]] !== "volume")
+    scr.volume_osd = "none";
   /* THE TAKEOVER (2026-09-04, design-device-takeover — the forum ask:
      "if I click on the Sony TV from the cast, all roles switch to the
      Sony TV"; Suresh: the porch Samsung's tile showed none of it, so
@@ -8749,6 +8793,25 @@ function screenOf(id) {
     return speakerGroupScreen(id.slice(7));   /* a speaker group (v0.83.7) */
   if (typeof id === "string" && id.startsWith("controller:")) {
     const c = (CONFIG && CONFIG.controllers && CONFIG.controllers[id.slice(11)]) || null;
+    /* OSD SESSION BINDING (design-volume-osd): while a volume session
+       is live, the drawer's volume_osd tiles bind to the target the
+       key ACTUALLY drove — the session's command target and its
+       readout (the ARC split says they can differ) — never the
+       drawer's own $context guess, which the drawer law would point
+       at the opener's activity. A bare $context binding only ever
+       shows in the Studio preview, where no session exists. */
+    if (c && typeof S !== "undefined" && S.osd && S.osd.active &&
+        S.osd.screenId === id) {
+      const osdSub = t => t && t.type === "volume_osd"
+        ? Object.assign({}, t,
+            { entity: S.osd.target, level_entity: S.osd.readout }) : t;
+      const oc = Object.assign({}, c);
+      if (Array.isArray(oc.tiles)) oc.tiles = oc.tiles.map(osdSub);
+      if (Array.isArray(oc.sections))
+        oc.sections = oc.sections.map(s => s && Array.isArray(s.tiles)
+          ? Object.assign({}, s, { tiles: s.tiles.map(osdSub) }) : s);
+      return oc;
+    }
     /* A DEVICE VARIANT AS A SURFACE (2026-09-05 — Suresh's minimal-TV
        flow: clone the Media Device page for the Samsung, then point
        the ACTIVITY at the clone). An entity-bound domain variant
@@ -10005,6 +10068,59 @@ WIDGETS.volume = {
       if (iv) iv.classList.toggle("flip", f >= 0.88);
     }
   };
+
+/* VOLUME OSD (design-volume-osd) — the transient drawer's readout:
+   one large dial reporting the target the volume key ACTUALLY drove.
+   Read-only by doctrine: taps and the D-pad dismiss the drawer (the
+   handling lives in input.js), nothing here captures. Truth rides the
+   same split as the volume widget: commands land on `entity`, the
+   level reads from `level_entity` (the ARC pair), and the display
+   goes through volHeld so the key path's optimistic nudges and HA's
+   echoes agree. While a session is live, screenOf substitutes the
+   session's target/readout onto this tile — a bare $context binding
+   only ever shows in the Studio preview. */
+WIDGETS.volume_osd = {
+  sub: () => "",
+  isOn: e => st(e).s !== "off",
+  /* the ring is an SVG arc: conic-gradient is Chrome 69+ and the floor
+     is Chromium 61. A circle of r=44 has C ≈ 276.46; the arc starts
+     at 12 o'clock through the baked rotate(-90) group, so no CSS
+     transform is needed on the SVG (Ch61 SVG-transform quirks). */
+  body: () =>
+    `<div class="vosd">
+      <svg class="vosd-dial" viewBox="0 0 100 100">
+        <g transform="rotate(-90 50 50)">
+          <circle class="vosd-track" cx="50" cy="50" r="44"></circle>
+          <circle class="vosd-fill" cx="50" cy="50" r="44"></circle>
+        </g>
+      </svg>
+      <div class="vosd-pct">–</div>
+    </div>`,
+  render: (el, e, t) => {
+    if (!e) return;
+    const le = lvlEnt(e, t);
+    const l = volHeld(le, st(le).a.volume_level);
+    const m = volMuted(e, t);
+    const f = Math.max(0, Math.min(1, l || 0));
+    const C = 2 * Math.PI * 44;
+    const fill = el.querySelector(".vosd-fill");
+    if (fill) fill.style.strokeDasharray = (f * C) + " " + C;
+    const pc = el.querySelector(".vosd-pct");
+    if (pc) pc.innerHTML = m
+      ? `<span class="material-symbols-outlined vmute">volume_off</span>`
+      : (l != null ? Math.round(f * 100) + "%" : "–");
+    el.classList.toggle("muted", m);
+    /* the name: an authored label wins; an explicit "" hides it; no
+       label at all = the target's own name (the stock spelling), so a
+       bare binding never renders the word "undefined" */
+    if (t.label == null) {
+      const lb = el.querySelector(".lbl");
+      if (lb) lb.textContent =
+        (st(le).a && st(le).a.friendly_name) ||
+        (e.split(".")[1] || e).replace(/_/g, " ");
+    }
+  }
+};
 
 /* GROUPING — the speaker-grouping card (v0.83.7, beta-gaps §3 /
    P1 #4). One card on the music controller: the cast's players as
@@ -12705,6 +12821,9 @@ function navigate(screenId, isBack) {
   /* leaving the screen ends the pad borrow (padClear lives in
      input.js — later in the build, hence the guard) */
   if (typeof padClear === "function") padClear();
+  /* the volume OSD session hears about real navigation away (its
+     same-screen re-renders and its own dismiss are excluded) */
+  if (typeof osdOnNav === "function") osdOnNav(screenId);
   /* CROSS-WORKSPACE DOORWAY (v0.50.2 — Suresh: "a nav tile on main
      porch page that takes me to deck and vice versa"): a `ws:<id>`
      target switches WORLDS by canonical address — the browser leaves
@@ -12757,6 +12876,10 @@ function navigate(screenId, isBack) {
      global pair unless the theme sets them) */
   document.getElementById("app").classList.toggle("scr-music",
     (sc.font_scope || "") === "music");
+  /* OSD SCOPE (design-volume-osd): the transient volume page carries
+     a class for its treatment — opaque today; backdrop/blur/effect
+     experiments later hang off this hook, never the widget JS. */
+  document.getElementById("app").classList.toggle("scr-osd", !!sc.osd);
   renderBanner(sc);
   /* DECLARED vs RENDERED columns (v0.68). `decl` is what the config
      says — the author's statement of tile size, and the thing ROW-NESS
@@ -13256,6 +13379,12 @@ function updateBarChrome() {
 }
 
 function renderStates() {
+  /* mid swapped volume dispatch (design-volume-osd): the drawer is
+     showing but S.screen is briefly the opener so the key resolves
+     under the opener's routing — repainting now would either draw the
+     opener over the drawer or trip the tile-sig re-render below into
+     navigating there outright. The dispatch repaints once it unwinds. */
+  if (S._osdDispatch) return;
   const sc = screenOf(S.screen);
   if (!sc) return;
   updateBarChrome();
@@ -13548,6 +13677,152 @@ function enterCapture() {
   S.captured = true;
   document.getElementById("tile_" + t.id).classList.add("captured");
   return true;
+}
+
+/* ================================================================
+   VOLUME OSD (design-volume-osd) — the volume key's transient page.
+
+   The OSD is an ordinary drawer CONTROLLER (stock: volume_osd) shown
+   by ordinary navigation when a hardware/logical volume or mute key
+   dispatches an audio action, and dismissed by a timer (osd.seconds)
+   or Back. It is a REPORTER, never a router: the key's target is
+   resolved under the OPENER's policy before the drawer opens, and
+   every press while it is up is resolved against the opener's screen,
+   bindings and focus — never against the drawer itself.
+   ================================================================ */
+
+/* THE SELECTION LADDER (design §Which OSD): a page may only opt OUT
+   ("none"); the choice of OSD controller lives activity → global →
+   stock. An absent or invalid reference falls through to the next
+   rung; "none" stops the lookup. Only controllers marked `osd`
+   qualify, and default-on means the planted stock is used unless
+   something says none. */
+function volumeOsdFor() {
+  const read = v => {
+    if (v === "none" || v === false) return "none";
+    if (typeof v !== "string" || !v) return null;
+    const id = v.startsWith("controller:") ? v : "controller:" + v;
+    const c = (CONFIG.controllers || {})[id.slice(11)];
+    return c && c.osd ? id : null;          // invalid refs fall through
+  };
+  const sc = screenOf(S.screen) || {};
+  const here = read(sc.volume_osd);
+  if (here) return here === "none" ? null : here;
+  const aid = renderActivityId();
+  const act = aid && (CONFIG.activities || {})[aid];
+  const fromAct = act && read(act.volume_osd);
+  if (fromAct) return fromAct === "none" ? null : fromAct;
+  const fromGlobal = read(CONFIG.global && CONFIG.global.volume_osd);
+  if (fromGlobal) return fromGlobal === "none" ? null : fromGlobal;
+  const stock = (CONFIG.controllers || {})[ "volume_osd" ];
+  return stock && stock.osd ? "controller:volume_osd" : null;
+}
+
+/* eligibility (design §Trigger): the OSD reports the command that
+   ACTUALLY ran. It opens only for a dispatched audio action whose
+   readout is a numeric volume level — an opaque script/IR binding or
+   an entity that reports no level runs silently, by design. The
+   check runs BEFORE any optimistic local write, so a nudge can't
+   fake readability. */
+function osdLevelOf(readout) {
+  const s = readout && st(readout);
+  const l = s && s.a && s.a.volume_level;
+  return typeof l === "number" ? l : null;
+}
+
+function osdActive() { return !!(S.osd && S.osd.active); }
+
+/* open or renew. target/readout are RESOLVED entity ids: target took
+   the command, readout reports the level (the ARC split — a TV that
+   is driven but a soundbar that reports). Called from input.js AFTER
+   the service call, on both the open press and every press while the
+   drawer is up (the swapped dispatch restores the opener first). */
+function osdTrigger(target, readout) {
+  if (!target || !readout || osdLevelOf(readout) == null) return;
+  if (osdActive()) {
+    /* a different volume-family key may have its own route (a focused
+       tile's mute while the drawer shows the AVR) — re-aim the
+       drawer at the target that was ACTUALLY adjusted, and make the
+       subscription follow it */
+    if (S.osd.target !== target || S.osd.readout !== readout) {
+      S.osd.target = target;
+      S.osd.readout = readout;
+      if (S.connected) subscribeFor(S.osd.screenId);
+    }
+    osdArm();
+    return;
+  }
+  const sid = volumeOsdFor();
+  if (!sid) return;
+  const sc = screenOf(sid);
+  if (!sc) return;
+  S.osd = {
+    active: true,
+    screenId: sid,
+    opener: S.screen,
+    target: target,
+    readout: readout,
+    seconds: sc.osd && +sc.osd.seconds > 0 ? +sc.osd.seconds : 2,
+    /* navigate() resets these; the dismiss restores them */
+    snap: {
+      scrollTop: grid.scrollTop,
+      focusId: S.focusId,
+      padLatch: S.padLatch || 0,
+      padWindow: S.padWindow || 0,
+    },
+    t: null,
+    _internal: false,
+  };
+  navigate(sid);
+  osdArm();
+}
+
+function osdArm() {
+  const s = S.osd;
+  if (!s || !s.active) return;
+  clearTimeout(s.t);
+  s.t = setTimeout(osdDismiss, s.seconds * 1000);
+}
+
+/* timer expiry or a dismissing key: back to the opener, restoring
+   what the round trip reset. The drawer pushed exactly one stack
+   entry; popping it means the OSD can never become a later Back
+   destination (design §Lifecycle). */
+function osdDismiss() {
+  const s = S.osd;
+  if (!s || !s.active) return;
+  clearTimeout(s.t);
+  if (S.stack.length && S.stack[S.stack.length - 1] === s.opener)
+    S.stack.pop();
+  s._internal = true;
+  navigate(s.opener, true);
+  s._internal = false;
+  grid.scrollTop = s.snap.scrollTop;
+  if (s.snap.focusId && tileDef(s.snap.focusId)) setFocus(s.snap.focusId);
+  /* the pad claim's ORIGINAL deadline: time kept running while the
+     drawer was up — a dismiss neither extends nor re-arms it (input
+     spec §6.2 rule 7) */
+  if (s.snap.padLatch > Date.now() &&
+      typeof padOwner === "function" && padOwner() === "device") {
+    S.padLatch = s.snap.padLatch;
+    S.padWindow = s.snap.padWindow;
+    if (typeof padStrip === "function") padStrip();
+    if (typeof drawClaimBar === "function") drawClaimBar();
+  }
+  S.osd = null;
+}
+
+/* navigate() calls this with its destination BEFORE switching: real
+   navigation away drops the session; same-screen re-renders (tile-sig
+   changes, config pushes, Studio preview repaints) keep it, so a
+   repaint can never strand the drawer (review defect #4). The
+   _internal guard covers osdDismiss's own navigate back. */
+function osdOnNav(dest) {
+  const s = S.osd;
+  if (!s || !s.active || s._internal) return;
+  if (dest === s.screenId || dest === S.screen) return;
+  clearTimeout(s.t);
+  S.osd = null;
 }
 
 /* ================================================================
@@ -14000,8 +14275,160 @@ function openKeymapCard() {
   navigate("diag:");
 }
 
+/* ================================================================
+   VOLUME DISPATCH (design-volume-osd) — extracted from act()'s shared
+   case so the OSD can run it against the OPENER while its drawer is
+   up. Every path that dispatches an audio action also names the
+   command target and its readout to osdTrigger; the drawer is a
+   reporter, never a router.
+   ================================================================ */
+function volKeyDispatch(button) {
+  if (S.osd && S.osd.active) {
+    /* resolve under the OPENER's routing — its screen, its focus, its
+       bindings — then renew the drawer. renderStates is suppressed
+       for the swap's duration: repainting mid-swap would draw the
+       opener over the drawer or trip the tile-sig re-render into
+       navigating there (review defect #4). */
+    const keepScreen = S.screen, keepFocus = S.focusId;
+    S.screen = S.osd.opener;
+    S.focusId = S.osd.snap.focusId;
+    S._osdDispatch = true;
+    volKeyResolve(button);
+    S._osdDispatch = false;
+    S.screen = keepScreen;
+    S.focusId = keepFocus;
+    renderStates();
+    return;
+  }
+  volKeyResolve(button);
+}
+
+/* a bound volume action (the usual global.buttons.vol_up) may open
+   the OSD only when it is a plain media_player volume service on an
+   entity with a readable level; anything else — scripts, IR, confirms
+   — runs as before, silently (design §Trigger). */
+function volBoundDispatch(b) {
+  const svc = typeof b.service === "string" ? b.service : "";
+  const ent = resolveEntity(b.entity || b.target);
+  const rd = resolveEntity("$context.volume_level") || ent;
+  const isVolSvc = svc === "media_player.volume_up" ||
+    svc === "media_player.volume_down" ||
+    svc === "media_player.volume_set" || svc === "media_player.volume_mute";
+  if (!b.confirm && isVolSvc && ent && ent.split(".")[0] === "media_player" &&
+      osdLevelOf(rd) != null) {
+    /* the optimistic nudge moves to the KEY path (review defect #3):
+       without it the dial waits for HA's echo and lags the press */
+    if (svc === "media_player.volume_up") volNudgeOpt(rd, "up");
+    if (svc === "media_player.volume_down") volNudgeOpt(rd, "down");
+    runAction(b);
+    osdTrigger(ent, rd);
+    return;
+  }
+  runAction(b);
+}
+
+function volKeyResolve(button) {
+  const t = tileDef(S.focusId), w = t && WIDGETS[t.type];
+  const eid = t ? resolveEntity(t.entity) : null;
+  /* Exception to "VOL is always audio": on a device DETAIL screen,
+     VOL nudges that device's primary range (brightness, setpoint,
+     volume, position). Everywhere else: activity audio. */
+  if ((button === "vol_up" || button === "vol_down") &&
+      typeof S.screen === "string" && S.screen.startsWith("detail:")) {
+    const de = S.screen.slice(7);
+    const kind = DETAIL_VOL_KIND[de.split(".")[0]];
+    if (kind) {
+      /* volume IS volume here — and the target is the VIEWED player,
+         not the activity's AVR. Eligibility BEFORE the nudge: an
+         entity that reports no level never fakes one (design: no
+         readable level, no OSD). */
+      const show = kind === "volume" && osdLevelOf(de) != null;
+      nudgeStep(de, kind, button === "vol_up" ? +1 : -1);
+      if (show) osdTrigger(de, de);
+      return;
+    }
+  }
+  /* v0.11 focus-follows: focused device tile with a primary range →
+     VOL nudges IT. Media is carved out — a focused media tile keeps
+     the context audio path ($context.volume), never volume_set on
+     the focused player, so ARC/CEC volume routing survives. */
+  if ((button === "vol_up" || button === "vol_down") && eid) {
+    const fd = eid.split(".")[0];
+    if (fd !== "media_player" && DETAIL_VOL_KIND[fd]) {
+      nudgeStep(eid, DETAIL_VOL_KIND[fd], button === "vol_up" ? +1 : -1);
+      renderStates();
+      return;
+    }
+  }
+  /* logical-button bindings: a screen-level `buttons` map overrides
+     global.buttons per screen; entries use the shared action grammar
+     — {service, entity|target, data} OR {navigate: <screen>} */
+  const b = boundButtons()[button];
+  if (b) { volBoundDispatch(b); return; }
+  /* VOL DEFAULT (v0.83.7 — Suresh's Watch Fire TV: "remote volume
+     keys and browser volume keys dont do anything. They should
+     route to the TV which assigned the Volume role"): unbound VOL
+     goes to the activity's wired volume ($context.volume), exactly
+     like the mute default below; a config binding still wins. */
+  if (button === "vol_up" || button === "vol_down") {
+    const vt = resolveEntity("$context.volume");
+    if (vt) {
+      const rd = resolveEntity("$context.volume_level") || vt;
+      const show = osdLevelOf(rd) != null;
+      if (show) volNudgeOpt(rd, button === "vol_up" ? "up" : "down");
+      callService("media_player",
+        button === "vol_up" ? "volume_up" : "volume_down", null, vt);
+      if (show) osdTrigger(vt, rd);
+    }
+    return;
+  }
+  /* mute default (no config binding needed): toggle mute on the
+     context audio path — same ARC-aware target VOL uses.
+     v0.83.10 (status review #7 — his call): a FOCUSED volume tile
+     wins — with the receiver's volume row selected, mute means
+     THAT receiver; nothing focused (or anything else focused)
+     keeps the Volume-role default. */
+  if (button === "mute") {
+    /* trailBase assumes a …TRAIL id — strip only when present */
+    const fid = S.focusId || "";
+    const ft = tileDef(fid.endsWith(TRAIL) ? trailBase(fid) : fid);
+    const fv = ft && (ft.type === "volume" ||
+      (ft.type === "stepper" && ft.kind === "volume"))
+      ? resolveEntity(ft.entity) : null;
+    const tgt = (fv && fv.split(".")[0] === "media_player" ? fv : null) ||
+      resolveEntity("$context.volume");
+    if (tgt) {
+      /* the readout follows the ARC split like the volume widget's
+         volMuted: the level entity reports, the command entity is
+         driven (v0.83.7 doctrine) — the flip lands where the OSD
+         reads, so the drawer shows the requested state now */
+      const rd = resolveEntity("$context.volume_level") ||
+        (ft && fv === tgt && resolveEntity(ft.level_entity)) || tgt;
+      const cur = S.states.get(rd);
+      const next = !(cur && cur.a && cur.a.is_volume_muted);
+      if (cur && cur.a) cur.a.is_volume_muted = next;
+      callService("media_player", "volume_mute",
+        { is_volume_muted: next }, tgt);
+      osdTrigger(tgt, rd);
+    }
+  }
+}
+
 function act(button, phys) {
   if (!CONFIG || !S.screen) return;
+
+  /* THE OSD IS A REPORTER (design-volume-osd): any key outside the
+     volume family dismisses the drawer FIRST, then runs once under
+     the opener's usual routing — physical Back reaches the device on
+     a TV page, a D-pad press on the opener's panel, and the OSD
+     steals nothing for its 2 seconds (review defect #1). Touch
+     gestures — the status-bar chevron, the strip, a tap on the
+     drawer itself — only dismiss. */
+  if (S.osd && S.osd.active &&
+      button !== "vol_up" && button !== "vol_down" && button !== "mute") {
+    osdDismiss();
+    if (!phys) return;
+  }
 
   /* THE PAD CLAIM (2026-08-20 doctrine, final form) — PHYSICAL keys
      only; touch taps always drive the UI. The pad is claimed on
@@ -14316,26 +14743,13 @@ function act(button, phys) {
         const first0 = sc0 && (sc0.initial_focus || (a0 && a0[0] && a0[0].id));
         if (first0) { setFocus(first0); break; }
       }
-      /* Exception to "VOL is always audio": on a device DETAIL
-         screen, VOL nudges that device's primary range (brightness,
-         setpoint, volume, position). Everywhere else: activity audio. */
-      if ((button === "vol_up" || button === "vol_down") &&
-          typeof S.screen === "string" && S.screen.startsWith("detail:")) {
-        const de = S.screen.slice(7);
-        const kind = DETAIL_VOL_KIND[de.split(".")[0]];
-        if (kind) { nudgeStep(de, kind, button === "vol_up" ? +1 : -1); break; }
-      }
-      /* v0.11 focus-follows: focused device tile with a primary range →
-         VOL nudges IT. Media is carved out — a focused media tile keeps
-         the context audio path ($context.volume), never volume_set on
-         the focused player, so ARC/CEC volume routing survives. */
-      if ((button === "vol_up" || button === "vol_down") && eid) {
-        const fd = eid.split(".")[0];
-        if (fd !== "media_player" && DETAIL_VOL_KIND[fd]) {
-          nudgeStep(eid, DETAIL_VOL_KIND[fd], button === "vol_up" ? +1 : -1);
-          renderStates();
-          break;
-        }
+      /* VOLUME IS VOLUME (design-volume-osd): the volume family
+         dispatches through the extracted path — which also feeds the
+         OSD its command target and readout. ch and menu_hold fall
+         through to their own handling below. */
+      if (button === "vol_up" || button === "vol_down" || button === "mute") {
+        volKeyDispatch(button);
+        break;
       }
       /* logical-button bindings: a screen-level `buttons` map overrides
          global.buttons per screen (e.g. music binds ch_up/ch_down to
@@ -14344,20 +14758,6 @@ function act(button, phys) {
          OR {navigate: <screen>} */
       const b = boundButtons()[button];   /* the ladder: global → inherited → own */
       if (b) { runAction(b); break; }   // shared grammar: navigate/sequence/service
-      /* VOL DEFAULT (v0.83.7 — Suresh's Watch Fire TV: "remote volume
-         keys and browser volume keys dont do anything. They should
-         route to the TV which assigned the Volume role"): the doctrine
-         says VOL is always audio, so it must not DEPEND on a config
-         binding — the starter config shipped without one and every
-         volume key on such an install was dead. Unbound VOL now goes
-         to the activity's wired volume ($context.volume), exactly
-         like the mute default below; a config binding still wins. */
-      if (button === "vol_up" || button === "vol_down") {
-        const vt = resolveEntity("$context.volume");
-        if (vt) callService("media_player",
-          button === "vol_up" ? "volume_up" : "volume_down", null, vt);
-        break;
-      }
       /* CH = MOVE THE FOCUS (2026-08-19: "ChUp, ChDn, navigate the
          LCD. Always."), REFINED on music by the final doctrine
          (2026-08-20): with the pad walking natively there, CH-walk
@@ -14388,27 +14788,6 @@ function act(button, phys) {
           spatialMove(button === "ch_up" ? "up" : "down");
           blurRove(wasCh); }
         break;
-      }
-      /* mute default (no config binding needed): toggle mute on the
-         context audio path — same ARC-aware target VOL uses.
-         v0.83.10 (status review #7 — his call): a FOCUSED volume tile
-         wins — with the receiver's volume row selected, mute means
-         THAT receiver; nothing focused (or anything else focused)
-         keeps the Volume-role default. */
-      if (button === "mute") {
-        /* trailBase assumes a …TRAIL id — strip only when present */
-        const fid = S.focusId || "";
-        const ft = tileDef(fid.endsWith(TRAIL) ? trailBase(fid) : fid);
-        const fv = ft && (ft.type === "volume" ||
-          (ft.type === "stepper" && ft.kind === "volume"))
-          ? resolveEntity(ft.entity) : null;
-        const tgt = (fv && fv.split(".")[0] === "media_player" ? fv : null) ||
-          resolveEntity("$context.volume");
-        if (tgt) {
-          const rd = (ft && fv === tgt && resolveEntity(ft.level_entity)) || tgt;
-          callService("media_player", "volume_mute",
-            { is_volume_muted: !st(rd).a.is_volume_muted }, tgt);
-        }
       }
       break;
     }
